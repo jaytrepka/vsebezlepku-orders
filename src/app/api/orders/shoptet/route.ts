@@ -13,19 +13,46 @@ async function decrementStockForOrder(items: { productName: string; quantity: nu
     const normalized = normalizeProductName(item.productName);
     const quantity = item.quantity || 1;
 
-    // Find matching stock product by name or code
-    const orConditions: { productName?: string; code?: string }[] = [
-      { productName: item.productName },
-      { productName: normalized },
-    ];
-    if (item.productCode) {
-      orConditions.push({ code: item.productCode });
-    }
-
-    const stockProduct = await prisma.stockProduct.findFirst({
-      where: { OR: orConditions },
+    // Find matching stock product: prioritize rows with positive inventory (exact name -> normalized name -> code -> contains)
+    let stockProduct = await prisma.stockProduct.findUnique({
+      where: { productName: item.productName },
       include: { expirations: { orderBy: { expirationDate: "asc" } } },
     });
+
+    if ((!stockProduct || stockProduct.totalCount <= 0) && normalized !== item.productName) {
+      const normProduct = await prisma.stockProduct.findUnique({
+        where: { productName: normalized },
+        include: { expirations: { orderBy: { expirationDate: "asc" } } },
+      });
+      if (normProduct && normProduct.totalCount > 0) {
+        stockProduct = normProduct;
+      }
+    }
+
+    if ((!stockProduct || stockProduct.totalCount <= 0) && item.productCode) {
+      const codeProduct = await prisma.stockProduct.findFirst({
+        where: { code: item.productCode, totalCount: { gt: 0 } },
+        include: { expirations: { orderBy: { expirationDate: "asc" } } },
+        orderBy: { totalCount: "desc" },
+      });
+      if (codeProduct) {
+        stockProduct = codeProduct;
+      }
+    }
+
+    if ((!stockProduct || stockProduct.totalCount <= 0) && normalized) {
+      const containsProduct = await prisma.stockProduct.findFirst({
+        where: {
+          productName: { contains: normalized, mode: "insensitive" },
+          totalCount: { gt: 0 },
+        },
+        include: { expirations: { orderBy: { expirationDate: "asc" } } },
+        orderBy: { totalCount: "desc" },
+      });
+      if (containsProduct) {
+        stockProduct = containsProduct;
+      }
+    }
 
     if (!stockProduct || stockProduct.totalCount <= 0) continue;
 

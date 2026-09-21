@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { syncOrderItemsToAllegro, getAllegroAccessToken, getAllegroAccessTokenWithDebug, getAllegroOfferIdByCode, updateAllegroOfferStock, activateAllegroOffer, closeAllegroOffer } from "@/lib/allegro";
+import {
+  getAllegroAccessTokenWithDebug,
+  getAllegroOfferDetails,
+  getAggregatedStockForProduct,
+  updateAllegroOfferStock,
+  activateAllegroOffer,
+  closeAllegroOffer,
+} from "@/lib/allegro";
 
 export async function GET(request: NextRequest) {
   try {
@@ -46,28 +53,21 @@ export async function GET(request: NextRequest) {
 
     for (const item of order.items) {
       const code = item.productCode?.trim() || null;
+      const name = item.productName?.trim() || null;
       
-      const stockProduct = await prisma.stockProduct.findFirst({
-        where: {
-          OR: [
-            ...(code ? [{ code }] : []),
-            { productName: item.productName },
-          ],
-        },
-        orderBy: { updatedAt: "desc" },
+      const { totalCount } = await getAggregatedStockForProduct({
+        productCode: code,
+        productName: name,
       });
 
-      const totalCount = stockProduct?.totalCount ?? 0;
       const allegroStock = Math.max(0, totalCount - 2);
       
       let offerId: string | null = null;
       let status = "skipped";
 
-      if (code) {
-        offerId = await getAllegroOfferIdByCode(token, code, item.productName);
-      }
-
-      if (offerId) {
+      const offerDetails = await getAllegroOfferDetails(token, code || "", name || undefined);
+      if (offerDetails && offerDetails.id) {
+        offerId = offerDetails.id;
         if (allegroStock > 0) {
           const okStock = await updateAllegroOfferStock(token, offerId, allegroStock);
           const okAct = await activateAllegroOffer(token, offerId);

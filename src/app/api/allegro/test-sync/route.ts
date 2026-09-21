@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAllegroAccessToken, getAllegroOfferIdByCode, updateAllegroOfferStock, activateAllegroOffer, closeAllegroOffer } from "@/lib/allegro";
+import { getAllegroAccessToken, getAllegroOfferIdByCode, getAggregatedStockForProduct, updateAllegroOfferStock, activateAllegroOffer, closeAllegroOffer } from "@/lib/allegro";
 import { prisma } from "@/lib/prisma";
 
 export async function GET(request: NextRequest) {
@@ -55,21 +55,20 @@ export async function GET(request: NextRequest) {
     diagnostics.catalogSearchResults = dataC;
 
     // 3. Find stock in DB
-    const stockProduct = await prisma.stockProduct.findFirst({
-      where: { OR: [{ code }, { productName: { contains: code } }] },
-      orderBy: { updatedAt: "desc" },
+    const { totalCount, matchedNames, matchingCount } = await getAggregatedStockForProduct({
+      productCode: code,
+      productName: phrase !== code ? phrase : undefined,
     });
-    diagnostics.dbStockProduct = stockProduct;
-
-    if (stockProduct) {
-      diagnostics.calculatedAllegroStock = Math.max(0, stockProduct.totalCount - 2);
-    }
+    diagnostics.aggregatedStockInDb = totalCount;
+    diagnostics.matchedNames = matchedNames;
+    diagnostics.matchingCount = matchingCount;
+    diagnostics.calculatedAllegroStock = Math.max(0, totalCount - 2);
 
     const offerId = dataA.offers?.[0]?.id;
     diagnostics.detectedOfferId = offerId;
 
-    if (offerId && !dryRun && stockProduct) {
-      const allegroStock = Math.max(0, stockProduct.totalCount - 2);
+    if (offerId && !dryRun) {
+      const allegroStock = diagnostics.calculatedAllegroStock;
       if (allegroStock > 0) {
         diagnostics.updateSuccess = await updateAllegroOfferStock(token, offerId, allegroStock);
         diagnostics.activateSuccess = await activateAllegroOffer(token, offerId);

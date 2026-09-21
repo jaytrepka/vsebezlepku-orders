@@ -337,41 +337,85 @@ export async function closeAllegroOffer(token: string, offerId: string): Promise
 }
 
 /**
+ * Calculates total available stock in the database for a given product (by code and/or product name)
+ * Aggregates all matching rows (e.g. regular product + "Pomozte neplýtvat" variant)
+ */
+export async function getAggregatedStockForProduct(params: {
+  productCode?: string | null;
+  productName?: string | null;
+}): Promise<{ totalCount: number; matchingCount: number; matchedNames: string[] }> {
+  const code = params.productCode?.trim() || null;
+  const name = params.productName?.trim() || null;
+
+  if (!code && !name) {
+    return { totalCount: 0, matchingCount: 0, matchedNames: [] };
+  }
+
+  const baseName = name ? name.replace(/\s*-\s*Pomozte nepl[ýy]tvat\s*$/i, "").trim() : null;
+
+  const conditions: any[] = [];
+  if (code) {
+    conditions.push({ code });
+  }
+  if (name) {
+    conditions.push({ productName: name });
+  }
+  if (baseName && baseName !== name) {
+    conditions.push({ productName: baseName });
+    conditions.push({ productName: { contains: baseName, mode: "insensitive" } });
+  }
+
+  const matches = await prisma.stockProduct.findMany({
+    where: { OR: conditions },
+  });
+
+  // Deduplicate by ID
+  const uniqueProducts = Array.from(new Map(matches.map((p) => [p.id, p])).values());
+
+  const totalCount = uniqueProducts.reduce((sum, p) => sum + (p.totalCount || 0), 0);
+  const matchedNames = uniqueProducts.map((p) => `"${p.productName}" (${p.totalCount} ks)`);
+
+  return {
+    totalCount,
+    matchingCount: uniqueProducts.length,
+    matchedNames,
+  };
+}
+
+/**
  * Automatically syncs only the specified ordered products to Allegro with a safety buffer of -2 pieces
  */
 export async function syncOrderItemsToAllegro(items: { productCode?: string | null; productName?: string }[]): Promise<void> {
   const token = await getAllegroAccessToken();
-  if (!token) return;
+  if (!token) {
+    console.error("[Allegro] Nelze synchronizovat sklad: Chybí přístupový token k Allegru");
+    return;
+  }
 
-  const processedCodes = new Set<string>();
+  const processedKeys = new Set<string>();
 
   for (const item of items) {
-    const code = item.productCode?.trim();
-    if (!code || processedCodes.has(code)) continue;
-    processedCodes.add(code);
+    const code = item.productCode?.trim() || null;
+    const name = item.productName?.trim() || null;
+    const key = code || name;
+    if (!key || processedKeys.has(key)) continue;
+    processedKeys.add(key);
 
     try {
-      // Find stock product in DB
-      const stockProduct = await prisma.stockProduct.findFirst({
-        where: {
-          OR: [
-            { code },
-            { productName: item.productName },
-          ],
-        },
+      // Find all stock product rows in DB that match this item (code, exact name, or base name)
+      const { totalCount, matchedNames } = await getAggregatedStockForProduct({
+        productCode: code,
+        productName: name,
       });
 
-      if (!stockProduct) {
-        console.log(`[Allegro] Produkt s kódem ${code} nebyl nalezen v databázi skladu`);
-        continue;
-      }
+      console.log(`[Allegro] Agregovaný sklad pro ${key}: ${totalCount} ks (nalezeno: ${matchedNames.join(", ")})`);
 
       // Safety buffer (-2 pieces)
-      const allegroStock = Math.max(0, stockProduct.totalCount - 2);
+      const allegroStock = Math.max(0, totalCount - 2);
 
-      const offerDetails = await getAllegroOfferDetails(token, code, item.productName);
+      const offerDetails = await getAllegroOfferDetails(token, code || "", name || undefined);
       if (!offerDetails || !offerDetails.id) {
-        console.log(`[Allegro] Nabídka pro kód ${code} nebyla na Allegru nalezena`);
+        console.log(`[Allegro] Nabídka pro "${code}" / "${name}" nebyla na Allegru nalezena`);
         continue;
       }
 
@@ -381,11 +425,13 @@ export async function syncOrderItemsToAllegro(items: { productCode?: string | nu
         await updateAllegroOfferStock(token, offerId, allegroStock);
         // Automatically activate / resume offer if it was inactive/ended or to ensure it is live
         await activateAllegroOffer(token, offerId);
+        console.log(`[Allegro] ✅ Nabídka ${offerId} (${key}) aktualizována na ${allegroStock} ks a aktivována.`);
       } else {
         await closeAllegroOffer(token, offerId);
+        console.log(`[Allegro] 🛑 Nabídka ${offerId} (${key}) ukončena (sklad v DB: ${totalCount} ks, buffer: -2).`);
       }
     } catch (itemErr) {
-      console.error(`[Allegro] Chyba při synchronizaci položky ${code}:`, itemErr);
+      console.error(`[Allegro] Chyba při synchronizaci položky ${key}:`, itemErr);
     }
   }
 }
