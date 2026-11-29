@@ -69,6 +69,35 @@ model ExpirationDate {
   updatedAt          DateTime     @updatedAt
 }
 
+// Every removal/reduction of an ExpirationDate is copied here first, so lost dates can be restored.
+// No FK on purpose: archive rows must survive deletion of the product.
+model ExpirationArchive {
+  id                 String   @id @default(cuid())
+  expirationId       String
+  stockProductId     String
+  productName        String
+  productCode        String?
+  expirationDate     DateTime
+  count              Int // number of pieces removed from the batch
+  neplytvatConfirmed Boolean  @default(false)
+  reason             String // sync | order | manual-count | manual-edit | manual-delete | cleanup-stale
+  createdAt          DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([stockProductId])
+}
+
+// Full copy of all expiration dates (daily cron + before each Shoptet sync)
+model ExpirationSnapshot {
+  id        String   @id @default(cuid())
+  reason    String
+  rowCount  Int
+  data      Json
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
 model BlacklistedCustomer {
   id        String   @id @default(cuid())
   name      String

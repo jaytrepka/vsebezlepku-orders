@@ -416,10 +416,20 @@ export default function StockPage() {
       {/* Header */}
       <header className="bg-white shadow-sm border-b">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4">
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-900 flex items-center gap-2">
-            <Calendar className="w-7 h-7 text-blue-600" />
-            Minimální trvanlivosti
-          </h1>
+          <div className="flex items-start justify-between gap-3">
+            <h1 className="text-xl sm:text-2xl font-bold text-gray-900 flex items-center gap-2">
+              <Calendar className="w-7 h-7 text-blue-600" />
+              Minimální trvanlivosti
+            </h1>
+            <a
+              href="/api/stock/expirations/export"
+              download
+              className="shrink-0 text-sm px-3 py-1.5 rounded-md border border-gray-300 text-gray-700 hover:bg-gray-100"
+              title="Stáhnout zálohu všech dat trvanlivosti (JSON)"
+            >
+              Stáhnout zálohu
+            </a>
+          </div>
           <p className="text-sm text-gray-500 mt-1">
             Přehled skladových zásob a dat trvanlivosti
             {totalProducts > 0 && (

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Shoptet Sklad → VšeBezLepku Expirace
 // @namespace    http://tampermonkey.net/
-// @version      2.0
+// @version      2.1
 // @description  Synchronizuje stavy skladu do VšeBezLepku aplikace pro sledování trvanlivosti (všechny stránky)
 // @author       VšeBezLepku
 // @match        *://*.myshoptet.com/admin/sklad/*
@@ -23,7 +23,7 @@
     const SYNC_PAGE_KEY = 'vbl-sync-page';
     const SYNC_NAMES_KEY = 'vbl-sync-names';
 
-    console.log("VšeBezLepku Expirace: Script v2.0 spuštěn.");
+    console.log("VšeBezLepku Expirace: Script v2.1 spuštěn.");
 
     function getCurrentPage() {
         const current = document.querySelector('strong[data-testid="buttonCurrentPage"]');
@@ -125,14 +125,34 @@
         }
     }
 
-    function cleanupStaleProducts(syncedNames, onDone) {
+    function cleanupStaleProducts(syncedNames, onDone, force = false) {
         GM_xmlhttpRequest({
             method: "POST",
             url: `${APP_URL}/api/stock/cleanup-stale`,
-            data: JSON.stringify({ syncedProductNames: syncedNames }),
+            data: JSON.stringify({ syncedProductNames: syncedNames, force }),
             headers: { "Content-Type": "application/json" },
             timeout: 30000,
             onload: function(response) {
+                if (response.status === 409) {
+                    // Server refused: cleanup would zero many products / remove expiration dates
+                    const result = JSON.parse(response.responseText);
+                    const list = result.staleProducts.slice(0, 15)
+                        .map(p => `• ${p.productName} (${p.totalCount} ks${p.datedPieces ? `, ${p.datedPieces} ks s datem` : ''})`)
+                        .join('\n');
+                    const more = result.staleProducts.length > 15 ? `\n… a dalších ${result.staleProducts.length - 15}` : '';
+                    const ok = confirm(
+                        `⚠️ ${result.message}\n\n${list}${more}\n\n` +
+                        `Tyto produkty nebyly na Shoptetu nalezeny. Pokud jsi sync nespustil z nefiltrovaného ` +
+                        `seznamu od 1. stránky, dej ZRUŠIT.\n\nOK = opravdu vynulovat (data se uloží do archivu).`
+                    );
+                    if (ok) {
+                        cleanupStaleProducts(syncedNames, onDone, true);
+                    } else {
+                        console.warn("VšeBezLepku: Čištění zrušeno uživatelem.");
+                        onDone();
+                    }
+                    return;
+                }
                 if (response.status === 200) {
                     const result = JSON.parse(response.responseText);
                     if (result.zeroed > 0) {
@@ -148,14 +168,34 @@
         });
     }
 
-    function sendBatchToApp(batchData, rowsMap, onSuccess, onError) {
+    function sendBatchToApp(batchData, rowsMap, onSuccess, onError, force = false) {
         GM_xmlhttpRequest({
             method: "POST",
             url: `${APP_URL}/api/stock`,
-            data: JSON.stringify({ items: batchData }),
+            data: JSON.stringify({ items: batchData, force }),
             headers: { "Content-Type": "application/json" },
             timeout: 30000,
             onload: function(response) {
+                if (response.status === 409) {
+                    // Server refused: this page would wipe all expiration dates of several products
+                    const result = JSON.parse(response.responseText);
+                    const list = result.wipes.slice(0, 15)
+                        .map(w => `• ${w.productName}: ${w.from} → ${w.to} ks (${w.datedPieces} ks s datem)`)
+                        .join('\n');
+                    const more = result.wipes.length > 15 ? `\n… a dalších ${result.wipes.length - 15}` : '';
+                    const ok = confirm(
+                        `⚠️ ${result.message}\n\n${list}${more}\n\n` +
+                        `Zkontroluj, že Shoptet ukazuje správné stavy skladu (správný sklad, žádný filtr).\n\n` +
+                        `OK = opravdu uložit (smazaná data se uloží do archivu)\nZRUŠIT = zastavit synchronizaci`
+                    );
+                    if (ok) {
+                        sendBatchToApp(batchData, rowsMap, onSuccess, onError, true);
+                    } else {
+                        updateButtonStatus("⛔ Sync zastaven", false);
+                        if (onError) onError();
+                    }
+                    return;
+                }
                 if (response.status === 200) {
                     try {
                         const responseMap = JSON.parse(response.responseText);

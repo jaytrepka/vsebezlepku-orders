@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { consumeFifo } from "@/lib/expirations";
 import { parseShoptetEmail } from "@/lib/emailParser";
 import { syncOrderItemsToAllegro } from "@/lib/allegro";
 
@@ -60,21 +61,8 @@ async function decrementStockForOrder(items: { productName: string; quantity: nu
     const newTotal = Math.max(0, stockProduct.totalCount - quantity);
     const diff = stockProduct.totalCount - newTotal;
 
-    // FIFO: subtract from soonest-expiring batches
-    let remaining = diff;
-    for (const exp of stockProduct.expirations) {
-      if (remaining <= 0) break;
-      if (exp.count <= remaining) {
-        remaining -= exp.count;
-        await prisma.expirationDate.delete({ where: { id: exp.id } });
-      } else {
-        await prisma.expirationDate.update({
-          where: { id: exp.id },
-          data: { count: exp.count - remaining },
-        });
-        remaining = 0;
-      }
-    }
+    // FIFO: subtract from soonest-expiring batches (removed dates are archived)
+    await consumeFifo(stockProduct, diff, "order");
 
     await prisma.stockProduct.update({
       where: { id: stockProduct.id },

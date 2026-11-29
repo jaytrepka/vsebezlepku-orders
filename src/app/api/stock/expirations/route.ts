@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { archiveExpiration } from "@/lib/expirations";
 
 // POST - Add expiration date to a product
 // Body: { stockProductId: string, expirationDate: string (ISO), count: number }
@@ -75,6 +76,18 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
+    // Archive the previous state when pieces are removed or the date changes
+    const before = await prisma.expirationDate.findUnique({ where: { id }, include: { stockProduct: true } });
+    if (before) {
+      const dateChanged = updateData.expirationDate && updateData.expirationDate.getTime() !== before.expirationDate.getTime();
+      const removed = updateData.count !== undefined ? before.count - updateData.count : 0;
+      if (dateChanged) {
+        await archiveExpiration(before.stockProduct, before, before.count, "manual-edit");
+      } else if (removed > 0) {
+        await archiveExpiration(before.stockProduct, before, removed, "manual-edit");
+      }
+    }
+
     const expiration = await prisma.expirationDate.update({
       where: { id },
       data: updateData,
@@ -98,6 +111,10 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "Expiration ID required" }, { status: 400 });
     }
 
+    const existing = await prisma.expirationDate.findUnique({ where: { id }, include: { stockProduct: true } });
+    if (existing) {
+      await archiveExpiration(existing.stockProduct, existing, existing.count, "manual-delete");
+    }
     await prisma.expirationDate.delete({ where: { id } });
     return NextResponse.json({ success: true });
   } catch (error) {

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { consumeFifo, ensureRecentSnapshot, planFifo } from "@/lib/expirations";
 
 // GET - List all stock products with expirations, sorted by earliest expiration
 export async function GET() {
@@ -31,14 +33,63 @@ export async function GET() {
 
 // POST - Upsert product(s) (used by Tampermonkey script)
 // Supports single: { productName: string, totalCount: number }
-// Supports batch: { items: [{ name: string, stock: string, code: string }, ...] }
-// If count decreased, subtract from soonest-expiring batches first (FIFO)
+// Supports batch: { items: [{ name: string, stock: string, code: string }, ...], force?: boolean }
+// If count decreased, subtract from soonest-expiring batches first (FIFO); removed dates are archived.
+//
+// Safety guard (batch mode): if one batch would wipe ALL expiration dates of
+// SUSPICIOUS_WIPE_THRESHOLD or more products, nothing is written and 409 is returned
+// with the list of affected products. The client must resend with force: true.
+const SUSPICIOUS_WIPE_THRESHOLD = 3;
+
 export async function POST(request: NextRequest) {
   try {
     const data = await request.json();
 
     // Batch mode (from Tampermonkey)
     if (data.items && Array.isArray(data.items)) {
+      const items: { productName: string; totalCount: number; code: string | null; key: string }[] = [];
+      for (const item of data.items) {
+        const productName = item.name;
+        const totalCount = parseInt(item.stock, 10);
+        if (!productName || isNaN(totalCount) || totalCount < 0) continue;
+        items.push({ productName, totalCount, code: item.code || null, key: item.code });
+      }
+
+      // Pre-check: which products would lose all their expiration dates?
+      const existingProducts = await prisma.stockProduct.findMany({
+        where: { productName: { in: items.map((i) => i.productName) } },
+        include: { expirations: { orderBy: { expirationDate: "asc" } } },
+      });
+      const byName = new Map(existingProducts.map((p) => [p.productName, p]));
+      const wipes = items
+        .map((item) => {
+          const existing = byName.get(item.productName);
+          if (!existing || existing.expirations.length === 0) return null;
+          const { deletes } = planFifo(existing.expirations, existing.totalCount - item.totalCount);
+          if (deletes.length < existing.expirations.length) return null;
+          return {
+            productName: item.productName,
+            from: existing.totalCount,
+            to: item.totalCount,
+            datedPieces: existing.expirations.reduce((s, e) => s + e.count, 0),
+          };
+        })
+        .filter((w) => w !== null);
+
+      if (wipes.length >= SUSPICIOUS_WIPE_THRESHOLD && data.force !== true) {
+        return NextResponse.json(
+          {
+            error: "suspicious_wipe",
+            message: `Tato dávka by smazala všechna data trvanlivosti u ${wipes.length} produktů. Nic nebylo uloženo.`,
+            wipes,
+          },
+          { status: 409 }
+        );
+      }
+
+      // Safety net: full copy of all dates before a sync starts changing them
+      await ensureRecentSnapshot("before-sync", 60);
+
       const results: Record<string, {
         found: boolean;
         totalCount: number;
@@ -46,16 +97,11 @@ export async function POST(request: NextRequest) {
         expirations: { date: string; count: number; neplytvatConfirmed: boolean }[];
       }> = {};
 
-      for (const item of data.items) {
-        const productName = item.name;
-        const totalCount = parseInt(item.stock, 10);
-        const code = item.code || null;
-        if (!productName || isNaN(totalCount)) continue;
-
-        const product = await upsertProduct(productName, totalCount, code);
+      for (const item of items) {
+        const product = await upsertProduct(item.productName, item.totalCount, item.code, byName.get(item.productName));
         const expirations = product.expirations || [];
 
-        results[item.code] = {
+        results[item.key] = {
           found: expirations.length > 0,
           totalCount: product.totalCount,
           earliest: expirations.length > 0
@@ -86,8 +132,15 @@ export async function POST(request: NextRequest) {
   }
 }
 
-async function upsertProduct(productName: string, totalCount: number, code: string | null = null) {
-  const existing = await prisma.stockProduct.findUnique({
+type ProductWithExpirations = Prisma.StockProductGetPayload<{ include: { expirations: true } }>;
+
+async function upsertProduct(
+  productName: string,
+  totalCount: number,
+  code: string | null = null,
+  prefetched?: ProductWithExpirations
+) {
+  const existing = prefetched ?? await prisma.stockProduct.findUnique({
     where: { productName },
     include: { expirations: { orderBy: { expirationDate: "asc" } } },
   });
@@ -99,25 +152,8 @@ async function upsertProduct(productName: string, totalCount: number, code: stri
     });
   }
 
-  const diff = existing.totalCount - totalCount;
-
-  if (diff > 0) {
-    // Count decreased — subtract from soonest-expiring batches (FIFO)
-    let remaining = diff;
-    for (const exp of existing.expirations) {
-      if (remaining <= 0) break;
-      if (exp.count <= remaining) {
-        remaining -= exp.count;
-        await prisma.expirationDate.delete({ where: { id: exp.id } });
-      } else {
-        await prisma.expirationDate.update({
-          where: { id: exp.id },
-          data: { count: exp.count - remaining },
-        });
-        remaining = 0;
-      }
-    }
-  }
+  // Count decreased — subtract from soonest-expiring batches (FIFO), archiving what is removed
+  await consumeFifo(existing, existing.totalCount - totalCount, "sync");
 
   const updateData: { totalCount: number; code?: string } = { totalCount };
   if (code) updateData.code = code;
@@ -145,24 +181,7 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Product not found" }, { status: 404 });
     }
 
-    const diff = existing.totalCount - totalCount;
-    if (diff > 0) {
-      // FIFO: subtract from soonest-expiring batches
-      let remaining = diff;
-      for (const exp of existing.expirations) {
-        if (remaining <= 0) break;
-        if (exp.count <= remaining) {
-          remaining -= exp.count;
-          await prisma.expirationDate.delete({ where: { id: exp.id } });
-        } else {
-          await prisma.expirationDate.update({
-            where: { id: exp.id },
-            data: { count: exp.count - remaining },
-          });
-          remaining = 0;
-        }
-      }
-    }
+    await consumeFifo(existing, existing.totalCount - totalCount, "manual-count");
 
     const product = await prisma.stockProduct.update({
       where: { id },
