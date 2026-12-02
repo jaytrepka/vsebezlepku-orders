@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 
 export async function POST(request: NextRequest) {
   try {
-    const { orderIds, startPosition = 1, excludedItemIds = [], language = "cs" } = await request.json();
+    const { orderIds, startPosition = 1, excludedItemIds = [], language = "cs", source } = await request.json();
 
     if (!orderIds || !Array.isArray(orderIds)) {
       return NextResponse.json(
@@ -13,17 +13,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Get orders with items
-    const orders = await prisma.order.findMany({
-      where: { id: { in: orderIds } },
-      include: {
-        items: {
-          include: {
-            label: true,
-          },
-        },
-      },
-    });
+    // Get orders with items (source "allegro" = AllegroOrder table, default = Shoptet Order table)
+    const orders =
+      source === "allegro"
+        ? await prisma.allegroOrder.findMany({
+            where: { id: { in: orderIds } },
+            select: { items: { include: { label: true } } },
+          })
+        : await prisma.order.findMany({
+            where: { id: { in: orderIds } },
+            include: {
+              items: {
+                include: {
+                  label: true,
+                },
+              },
+            },
+          });
 
     // Get all labels for the requested language
     const allLabels = await prisma.productLabel.findMany({

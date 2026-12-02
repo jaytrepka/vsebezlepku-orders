@@ -31,19 +31,20 @@ model OrderItem {
 }
 
 model ProductLabel {
-  id              String      @id @default(cuid())
-  productName     String      
-  language        String      @default("cs") // cs = Czech, pl = Polish, sk = Slovak
-  nazev           String      // Display name (e.g., PISTÁCIOVÉ DONUTY (90g))
-  slozeni         String      // Ingredients with allergens marked
-  nutricniHodnoty String      // Nutrition facts
-  skladovani      String?     // Storage instructions (optional)
-  vyrobce         String      // Manufacturer
-  verified        Boolean     @default(false) // Whether the label has been verified as correct
-  hasFactoryLabel Boolean     @default(false) // Product already has label from manufacturer, no need to print
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
-  orderItems      OrderItem[]
+  id                String             @id @default(cuid())
+  productName       String
+  language          String             @default("cs") // cs = Czech, pl = Polish, sk = Slovak
+  nazev             String // Display name (e.g., PISTÁCIOVÉ DONUTY (90g))
+  slozeni           String // Ingredients with allergens marked
+  nutricniHodnoty   String // Nutrition facts
+  skladovani        String? // Storage instructions (optional)
+  vyrobce           String // Manufacturer
+  verified          Boolean            @default(false) // Whether the label has been verified as correct
+  hasFactoryLabel   Boolean            @default(false) // Product already has label from manufacturer, no need to print
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  orderItems        OrderItem[]
+  allegroOrderItems AllegroOrderItem[]
 
   @@unique([productName, language])
 }
@@ -128,17 +129,17 @@ model Fair {
 }
 
 model FairProduct {
-  id              String                @id @default(cuid())
-  fairId          String
-  productName     String
-  price           Float
-  totalCount      Int
-  soldCount       Int                   @default(0)
-  sortOrder       Int                   @default(0)
-  fair            Fair                  @relation(fields: [fairId], references: [id], onDelete: Cascade)
+  id               String                @id @default(cuid())
+  fairId           String
+  productName      String
+  price            Float
+  totalCount       Int
+  soldCount        Int                   @default(0)
+  sortOrder        Int                   @default(0)
+  fair             Fair                  @relation(fields: [fairId], references: [id], onDelete: Cascade)
   transactionItems FairTransactionItem[]
-  createdAt       DateTime              @default(now())
-  updatedAt       DateTime              @updatedAt
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
 }
 
 model FairTransaction {
@@ -181,4 +182,45 @@ model ShelfBox {
   shelf          Shelf     @relation(fields: [shelfId], references: [id], onDelete: Cascade)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
+}
+
+// Allegro orders – synced from Allegro REST API (/order/checkout-forms).
+// Used only for label printing: no stock/expiration/warehouse side effects.
+model AllegroOrder {
+  id                String             @id @default(cuid())
+  checkoutFormId    String             @unique
+  marketplace       String? // allegro-pl, allegro-cz, allegro-sk, allegro-hu
+  status            String // BOUGHT, FILLED_IN, READY_FOR_PROCESSING, CANCELLED
+  fulfillmentStatus String?
+  buyerLogin        String?
+  buyerName         String?
+  boughtAt          DateTime
+  allegroUpdatedAt  DateTime?
+  totalPrice        String?
+  currency          String?
+  deliveryMethod    String?
+  rawJson           Json?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  items             AllegroOrderItem[]
+
+  @@index([boughtAt])
+}
+
+model AllegroOrderItem {
+  id          String        @id @default(cuid())
+  orderId     String
+  lineItemId  String        @unique
+  offerId     String?
+  offerName   String
+  productName String // Czech (Shoptet) name when resolved via SKU, otherwise offerName
+  productCode String? // offer.external.id = Shoptet product code
+  productUrl  String?
+  quantity    Int
+  unitPrice   String?
+  labelId     String?
+  order       AllegroOrder  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  label       ProductLabel? @relation(fields: [labelId], references: [id])
+
+  @@index([orderId])
 }

@@ -1,5 +1,6 @@
 {
   "crons": [
-    { "path": "/api/stock/expirations/snapshot", "schedule": "0 3 * * *" }
+    { "path": "/api/stock/expirations/snapshot", "schedule": "0 3 * * *" },
+    { "path": "/api/allegro/orders/sync", "schedule": "0 5 * * *" }
   ]
 }

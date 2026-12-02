@@ -68,6 +68,12 @@ export async function POST(request: NextRequest) {
         data: { labelId: label.id },
       });
 
+      // 1b. Allegro order items (label printing in "Allegro objednávky" tab)
+      await prisma.allegroOrderItem.updateMany({
+        where: { labelId: null, OR: [{ productName: data.productName }, { productName: normalizedName }] },
+        data: { labelId: label.id },
+      });
+
       // 2. ProductCode match if short code
       if (data.productName.length <= 10) {
         await prisma.orderItem.updateMany({
