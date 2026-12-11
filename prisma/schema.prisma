@@ -55,6 +55,7 @@ model StockProduct {
   code        String?
   totalCount  Int              @default(0)
   expirations ExpirationDate[]
+  stockCheck  StockCheck?
   createdAt   DateTime         @default(now())
   updatedAt   DateTime         @updatedAt
 }
@@ -223,4 +224,19 @@ model AllegroOrderItem {
   label       ProductLabel? @relation(fields: [labelId], references: [id])
 
   @@index([orderId])
+}
+
+// Physical stock check for low-stock products (1–5 pcs) – "Kontrola skladu" tab.
+// One row per product = the latest check.
+model StockCheck {
+  id             String       @id @default(cuid())
+  stockProductId String       @unique
+  status         String // "ok" = count matches, "mismatch" = shelf differs from system
+  confirmedCount Int // system count at the time of the check
+  actualCount    Int // count found on the shelf
+  checkedAt      DateTime     @default(now())
+  taskId         String? // TODO task created for a mismatch
+  stockProduct   StockProduct @relation(fields: [stockProductId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
 }

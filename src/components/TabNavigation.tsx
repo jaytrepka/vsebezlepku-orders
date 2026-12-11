@@ -3,21 +3,33 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
-import { Package, Calendar, TrendingUp, Skull, ListTodo, Tag, ShoppingBag, Warehouse, ShoppingCart } from "lucide-react";
+import { Package, Calendar, TrendingUp, Skull, ListTodo, Tag, ShoppingBag, Warehouse, ShoppingCart, ClipboardCheck } from "lucide-react";
 
 export default function TabNavigation() {
   const pathname = usePathname();
   const [alertCount, setAlertCount] = useState(0);
   const [todoCount, setTodoCount] = useState(0);
+  const [stockCheckCount, setStockCheckCount] = useState(0);
 
   useEffect(() => {
     fetchAlerts();
     fetchTodoCount();
+    fetchStockCheckCount();
     const interval = setInterval(() => {
       fetchAlerts();
       fetchTodoCount();
+      fetchStockCheckCount();
     }, 60000);
-    return () => clearInterval(interval);
+    // Instant refresh after a check is saved (also creates a TODO task on mismatch)
+    const onStockChecksUpdated = () => {
+      fetchStockCheckCount();
+      fetchTodoCount();
+    };
+    window.addEventListener("stock-checks-updated", onStockChecksUpdated);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("stock-checks-updated", onStockChecksUpdated);
+    };
   }, []);
 
   async function fetchAlerts() {
@@ -40,6 +52,16 @@ export default function TabNavigation() {
     }
   }
 
+  async function fetchStockCheckCount() {
+    try {
+      const res = await fetch("/api/stock/checks/count");
+      const data = await res.json();
+      setStockCheckCount(data.count || 0);
+    } catch {
+      // ignore
+    }
+  }
+
   const tabs = [
     { href: "/", label: "Objednávky", icon: Package, badge: 0 },
     { href: "/allegro-orders", label: "Allegro objednávky", icon: ShoppingCart, badge: 0 },
@@ -48,6 +70,7 @@ export default function TabNavigation() {
     { href: "/bestsellers", label: "Nejprodávanější", icon: TrendingUp, badge: 0 },
     { href: "/fair", label: "Veletrh", icon: ShoppingBag, badge: 0 },
     { href: "/warehouse", label: "Sklad", icon: Warehouse, badge: 0 },
+    { href: "/stock-check", label: "Kontrola skladu", icon: ClipboardCheck, badge: stockCheckCount },
     { href: "/todo", label: "TODO", icon: ListTodo, badge: todoCount },
     { href: "/blacklist", label: "Kurvy", icon: Skull, badge: 0 },
   ];
